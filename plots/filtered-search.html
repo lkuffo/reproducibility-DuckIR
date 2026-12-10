@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, indexifembedded">
+<title>Filtered vector search: recall vs. latency</title>
+<style>
+  :root {
+    --primary: rgb(30, 30, 30);
+    --secondary: rgb(108, 108, 108);
+    --tertiary: rgb(214, 214, 214);
+    --border: rgb(238, 238, 238);
+    --surface: rgb(255, 255, 255);
+    --control-bg: rgb(243, 243, 243);
+    --control-selected: rgb(255, 255, 255);
+    --tooltip-bg: rgb(255, 255, 255);
+    --grid: rgb(240, 240, 240);
+    --ref: rgb(200, 200, 200);
+  }
+  :root.dark {
+    --primary: rgb(218, 218, 219);
+    --secondary: rgb(155, 156, 157);
+    --tertiary: rgb(65, 66, 68);
+    --border: rgb(51, 51, 51);
+    --surface: rgb(29, 30, 32);
+    --control-bg: rgb(46, 46, 51);
+    --control-selected: rgb(72, 73, 80);
+    --tooltip-bg: rgb(46, 46, 51);
+    --grid: rgb(44, 45, 48);
+    --ref: rgb(80, 81, 84);
+  }
+  html, body { margin: 0; padding: 0; background: transparent; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell,
+      'Open Sans', 'Helvetica Neue', sans-serif;
+    color: var(--primary); -webkit-font-smoothing: antialiased;
+  }
+  .plot { position: relative; padding: 4px 2px 2px; }
+  .plot-title { font-size: 15px; font-weight: 600; margin: 0; line-height: 1.3; }
+  .plot-subtitle { font-size: 13px; color: var(--secondary); margin: 2px 0 12px; line-height: 1.3; }
+  .plot-subtitle strong { font-weight: 600; }
+  .plot-title em { font-weight: 400; font-style: italic; color: var(--secondary); }   /* how to read the chart */
+
+  /* segmented controls */
+  .controls { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-bottom: 10px; }
+  .control { display: flex; flex-direction: column; gap: 4px; }
+  .control-label { font-size: 11.5px; color: var(--secondary); letter-spacing: .02em; text-transform: uppercase; }
+  .segmented { display: inline-flex; background: var(--control-bg); border-radius: 8px; padding: 3px; gap: 2px; }
+  .segmented button {
+    appearance: none; border: 0; background: transparent; color: var(--secondary); font: inherit; font-size: 13px;
+    padding: 4px 11px; border-radius: 6px; cursor: pointer; line-height: 1.3; font-variant-numeric: tabular-nums;
+    transition: background .12s ease, color .12s ease;
+  }
+  .segmented button:hover { color: var(--primary); }
+  .segmented button[aria-checked="true"] { background: var(--control-selected); color: var(--primary); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+  .segmented button:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+
+  /* legend + notes */
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; margin: 2px 0 4px; }
+  .legend-item { display: inline-flex; align-items: center; gap: 7px; color: var(--primary); }
+  .legend-item.muted { color: var(--secondary); }
+  .legend-item.muted .legend-key { opacity: .35; }
+  .legend-key { width: 18px; height: 0; border-top: 2px solid; position: relative; display: inline-block; }
+  .legend-key::after { content: ""; position: absolute; left: 5px; top: -5px; width: 8px; height: 8px; border-radius: 50%; background: inherit; background: currentColor; }
+  .legend-item.muted .legend-note { font-size: 12px; font-style: italic; }
+  .note { font-size: 12.5px; color: var(--secondary); font-style: italic; margin: 6px 0 0; min-height: 16px; line-height: 1.35; }
+
+  /* chart */
+  svg { display: block; width: 100%; overflow: visible; }
+  svg text { font-family: inherit; }
+  .grid line { stroke: var(--grid); stroke-width: 1; shape-rendering: crispEdges; }
+  .axis line, .axis path { stroke: var(--tertiary); stroke-width: 1; shape-rendering: crispEdges; }
+  .axis text { fill: var(--secondary); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+  .axis-title { fill: var(--secondary); font-size: 14px; font-weight: 600; }
+  .ref line { stroke: var(--ref); stroke-width: 1; shape-rendering: crispEdges; }
+  .ref text { fill: var(--secondary); font-size: 12.5px; }
+  .series path { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .series circle { stroke: var(--surface); stroke-width: 2; }
+  .series circle:focus { outline: none; }
+  .end-label { font-size: 12.5px; fill: var(--primary); font-weight: 600; }
+  .hit { fill: transparent; }
+
+  .tooltip {
+    position: absolute; top: 0; left: 0; pointer-events: none; opacity: 0; transition: opacity .1s ease;
+    background: var(--tooltip-bg); color: var(--primary); border: 1px solid var(--border);
+    border-radius: 6px; padding: 7px 10px; font-size: 13px; line-height: 1.4; white-space: nowrap;
+    box-shadow: 0 2px 10px rgba(0,0,0,.12); z-index: 2;
+  }
+  .tooltip .t-name { color: var(--secondary); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .tooltip .t-swatch { width: 14px; height: 0; border-top: 2px solid; display: inline-block; }
+  .tooltip .t-value { font-weight: 600; font-size: 15px; font-variant-numeric: tabular-nums; }
+  .tooltip .t-sub { color: var(--secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="plot" id="plot">
+  <p class="plot-title" id="title"></p>
+  <p class="plot-subtitle" id="subtitle"></p>
+  <div class="controls" id="controls"></div>
+  <div class="legend" id="legend"></div>
+  <div id="chart"></div>
+  <p class="note" id="note"></p>
+  <div class="tooltip" id="tooltip" role="status" aria-live="polite"></div>
+  <div class="visually-hidden"><table id="table"></table></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script>
+// ---------------------------------------------------------------- spec
+const spec = {
+  title: "Filtered vector search: recall vs. latency",
+  hint: "bottom-right is better",
+  subtitle: "113M Cohere vectors · k = 10 · 100 queries of warmup → 900 queries measured",
+  csv: "../results/search-sweeps.csv",
+  duckir: "u4",   // which DuckIR index the plot shows: "u4" (SAQ, 4-bit) or "u8"
+  view: { setting: "no_cap", pass: "cold_skip100", index: "scratch" },   // cold stream, first 100 queries dropped
+  defaultView: { filter: "range", sel: 1, metric: "p50_ms" },       // what the chart shows before any click (URL ?filter=&sel= overrides)
+  missingLabel: "(Recall stays below 0.50)",      // legend text for a series with no points in the current view
+  series: [
+    { name: "DuckIR",          source: null,         color: "#ffd865" },   // source set from spec.duckir below
+    { name: "LanceDB",         source: "lancedb",    color: "#f37650" },
+    { name: "pg_vectorsearch", source: "pg_vectorsearch", color: "#4b8bf5" },
+    { name: "pgvector",        source: "pgvector",   color: "#14b8a6", missingLabel: "(Queries go beyond 10 s)" },   // no filtered sweep
+  ],
+  controls: [
+    { key: "filter", label: "Filter", options: [["range", "Range"], ["random", "Random"]] },
+    { key: "sel",    label: "Rows passing the filter", options: [[0.01, "0.01%"], [0.1, "0.1%"], [1, "1%"], [10, "10%"]] },
+    { key: "metric", label: "Latency", options: [["p50_ms", "p50"], ["p99_ms", "p99"]] },
+  ],
+  x: { domain: [0.6, 1.0], label: "Recall@10" },   // points left of it are clipped
+  y: { domain: [0.5, 3000] },   // same axes as the unfiltered-search plot; the label follows the Latency selector
+  refRecall: 0.95,
+  labelAt: "end",          // series labels near the "start" (left end) or "end" (right end) of each line
+  // Why a series is missing from a view (shown under the chart and in the legend).
+  notes: {},   // optional text under the chart for a series with no points in a view, keyed "<system>|<filter>|<selectivity>"
+};
+// DuckIR quantization switch: spec.duckir picks the runs ("u8" = duckir, "u4" = duckir_u4); ?duckir=u8 overrides for a preview
+const DUCKIR_SOURCES = { u8: "duckir", u4: "duckir_u4" };
+const duckirVariant = (v => v in DUCKIR_SOURCES ? v : spec.duckir)(new URLSearchParams(location.search).get("duckir"));
+spec.series.find(s => s.name === "DuckIR").source = DUCKIR_SOURCES[duckirVariant];
+const KNOB_LABEL = { n_probe: "n_probe", search_effort: "search_effort", nprobe: "nprobe", probes: "probes × rerank" };
+
+// ---------------------------------------------------------------- theme (follows PaperMod's toggle)
+(function syncTheme() {
+  const forced = new URLSearchParams(location.search).get("theme");
+  const mq = window.matchMedia("(prefers-color-scheme: dark)");
+  function apply() {
+    let pref = forced;
+    if (!pref) { try { pref = localStorage.getItem("pref-theme"); } catch (e) { pref = null; } }
+    document.documentElement.classList.toggle("dark", pref === "dark" || (pref !== "light" && mq.matches));
+    if (forced) document.body.style.background = "var(--surface)";
+  }
+  apply();
+  window.addEventListener("storage", e => { if (e.key === "pref-theme") apply(); });
+  mq.addEventListener("change", apply);
+})();
+
+// ---------------------------------------------------------------- state
+const params = new URLSearchParams(location.search);
+const state = {
+  filter: ["range", "random"].includes(params.get("filter")) ? params.get("filter") : spec.defaultView.filter,
+  sel: [0.01, 0.1, 1, 10].includes(+params.get("sel")) ? +params.get("sel") : spec.defaultView.sel,
+  metric: ["p50", "p99"].includes(params.get("metric")) ? params.get("metric") + "_ms" : spec.defaultView.metric,
+};
+const metricName = m => m.replace("_ms", "");
+const otherMetric = m => (m === "p50_ms" ? "p99_ms" : "p50_ms");
+let rows = [];
+
+function setTitle() {   // the title, then how to read the chart in italics
+  const el = document.getElementById("title"); el.textContent = spec.title;
+  if (spec.hint) { el.appendChild(document.createTextNode(" · ")); el.appendChild(Object.assign(document.createElement("em"), { textContent: spec.hint })); }
+}
+setTitle();
+function setSubtitle() {   // the "... is better" hint is bold
+  const el = document.getElementById("subtitle"); el.textContent = "";
+  spec.subtitle.split(" · ").forEach((part, i) => {
+    if (i) el.appendChild(document.createTextNode(" · "));
+    el.appendChild(/is better$/.test(part) ? Object.assign(document.createElement("strong"), { textContent: part }) : document.createTextNode(part));
+  });
+}
+setSubtitle();
+
+// segmented controls
+const controls = d3.select("#controls");
+spec.controls.forEach(c => {
+  const wrap = controls.append("div").attr("class", "control");
+  wrap.append("span").attr("class", "control-label").attr("id", `label-${c.key}`).text(c.label);
+  const group = wrap.append("div").attr("class", "segmented").attr("role", "radiogroup").attr("aria-labelledby", `label-${c.key}`);
+  c.options.forEach(([value, label]) => {
+    group.append("button").attr("type", "button").attr("role", "radio").attr("data-key", c.key).attr("data-value", value)
+      .text(label).on("click", () => { state[c.key] = value; render(); });
+  });
+});
+function syncControls() {
+  d3.selectAll(".segmented button").attr("aria-checked", function () {
+    return String(state[this.dataset.key]) === this.dataset.value ? "true" : "false";
+  });
+}
+
+// ---------------------------------------------------------------- helpers
+const fmtMs = ms => ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : ms >= 100 ? `${ms.toFixed(0)} ms` : ms >= 10 ? `${ms.toFixed(1)} ms` : `${ms.toFixed(2)} ms`;
+const fmtRecall = r => r.toFixed(3);
+const seriesOf = name => spec.series.find(s => s.name === name);
+const tooltip = d3.select("#tooltip");
+const plotEl = document.getElementById("plot");
+
+function currentData() {
+  const sel = spec.view;
+  const bySource = new Map(spec.series.map(s => [s.source, []]));
+  rows.forEach(r => {
+    if (r.setting === sel.setting && r.pass === sel.pass && r.index === sel.index && r.filter === state.filter && r.selectivity_pct === state.sel && bySource.has(r.source))
+      bySource.get(r.source).push(r);
+  });
+  return spec.series.map(s => ({ ...s, points: bySource.get(s.source).sort((a, b) => a.recall - b.recall) }));
+}
+
+function showTip(event, d) {
+  const s = seriesOf(d.system);
+  tooltip.selectAll("*").remove();
+  const name = tooltip.append("div").attr("class", "t-name");
+  name.append("span").attr("class", "t-swatch").style("border-color", s.color);
+  name.append("span").text(d.system);
+  tooltip.append("div").attr("class", "t-value").text(`${metricName(state.metric)} ${fmtMs(d[state.metric])} · recall ${fmtRecall(d.recall)}`);
+  tooltip.append("div").attr("class", "t-sub").text(`${KNOB_LABEL[d.knob] || d.knob} = ${d.knob_value} · ${metricName(otherMetric(state.metric))} ${fmtMs(d[otherMetric(state.metric)])}`);
+  tooltip.style("opacity", 1);
+  moveTip(event);
+}
+function moveTip(event) {
+  const r = plotEl.getBoundingClientRect();
+  const tw = tooltip.node().offsetWidth, th = tooltip.node().offsetHeight;
+  let x = event.clientX - r.left + 14, y = event.clientY - r.top - th - 12;
+  if (x + tw > r.width) x = event.clientX - r.left - tw - 14;
+  if (y < 0) y = event.clientY - r.top + 18;
+  tooltip.style("left", x + "px").style("top", y + "px");
+}
+function hideTip() { tooltip.style("opacity", 0); }
+
+// ---------------------------------------------------------------- render
+const chart = d3.select("#chart");
+const M = { top: 14, right: 22, bottom: 46, left: 80 };
+const PLOT_H = 300;
+
+function render() {
+  syncControls();
+  const width = chart.node().clientWidth;
+  if (!width || !rows.length) return;
+  const data = currentData();
+  const selLabel = spec.controls[1].options.find(o => o[0] === state.sel)[1];
+  const inView = p => p.recall >= spec.x.domain[0] && p.recall <= spec.x.domain[1];
+
+  // legend
+  const legend = d3.select("#legend");
+  legend.selectAll("*").remove();
+  data.forEach(s => {
+    const offChart = s.points.length && !s.points.some(inView);   // has points, all left of the x-axis
+    const item = legend.append("span").attr("class", "legend-item" + (s.points.length && !offChart ? "" : " muted"));
+    item.append("span").attr("class", "legend-key").style("color", s.color).style("border-color", s.color);
+    item.append("span").text(s.name);
+    if (!s.points.length) item.append("span").attr("class", "legend-note").text(s.missingLabel || spec.missingLabel);
+    else if (offChart) item.append("span").attr("class", "legend-note").text(`(Recall stays below ${spec.x.domain[0].toFixed(2)})`);
+  });
+  // note
+  const notes = data.map(s => {
+    if (!s.points.length) return spec.notes[`${s.name}|${state.filter}|${state.sel}`];
+    if (s.points.some(inView)) return null;
+    const rec = d3.extent(s.points, p => p.recall), lat = d3.extent(s.points, p => p[state.metric]), knob = d3.extent(s.points, p => +p.knob_value);
+    return `${s.name}: off the chart. Its recall stays at ${fmtRecall(rec[0])}–${fmtRecall(rec[1])}, at ${metricName(state.metric)} ${fmtMs(lat[0])}–${fmtMs(lat[1])} (${KNOB_LABEL[s.points[0].knob] || s.points[0].knob} ${knob[0]}–${knob[1]}).`;
+  }).filter(Boolean);
+  document.getElementById("note").textContent = notes.join(" ");
+
+  // table twin
+  const t = document.getElementById("table");
+  t.innerHTML = "";
+  t.createCaption().textContent = `${spec.title}. ${state.filter} filter, ${selLabel} of rows passing.`;
+  const hr = t.createTHead().insertRow();
+  ["System", "Knob", "Recall@10", "p50 latency (ms)", "p99 latency (ms)"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.appendChild(th); });
+  const tb = t.createTBody();
+  data.forEach(s => s.points.forEach(p => { const tr = tb.insertRow(); [p.system, `${p.knob} = ${p.knob_value}`, fmtRecall(p.recall), p.p50_ms.toFixed(1), p.p99_ms.toFixed(1)].forEach(v => tr.insertCell().textContent = v); }));
+
+  // svg
+  chart.selectAll("*").remove();
+  const height = M.top + PLOT_H + M.bottom;
+  const svg = chart.append("svg").attr("width", width).attr("height", height).attr("role", "img")
+    .attr("aria-label", `${spec.title}, ${state.filter} filter, ${selLabel} of rows passing`);
+  const x = d3.scaleLinear().domain(spec.x.domain).range([M.left, width - M.right]);
+  const y = d3.scaleLog().domain(spec.y.domain).range([M.top + PLOT_H, M.top]);
+
+  // grid
+  const yTicks = d3.range(-2, 5).map(e => 10 ** e).filter(t => t >= spec.y.domain[0] && t <= spec.y.domain[1]);   // the decades inside the domain
+  const grid = svg.append("g").attr("class", "grid");
+  grid.selectAll("line.y").data(yTicks).join("line").attr("x1", M.left).attr("x2", width - M.right).attr("y1", d => y(d)).attr("y2", d => y(d));
+  grid.selectAll("line.x").data(x.ticks(6)).join("line").attr("y1", M.top).attr("y2", M.top + PLOT_H).attr("x1", d => x(d)).attr("x2", d => x(d));
+
+  // reference recall
+  if (spec.refRecall) {
+    const ref = svg.append("g").attr("class", "ref");
+    ref.append("line").attr("x1", x(spec.refRecall)).attr("x2", x(spec.refRecall)).attr("y1", M.top).attr("y2", M.top + PLOT_H);
+    ref.append("text").attr("x", x(spec.refRecall) - 4).attr("y", M.top + 10).attr("text-anchor", "end").text(`recall ${spec.refRecall}`);
+  }
+
+  // axes
+  svg.append("g").attr("class", "axis").attr("transform", `translate(0,${M.top + PLOT_H})`)
+    .call(d3.axisBottom(x).ticks(6).tickFormat(d3.format(".2f")).tickSize(4)).call(g => g.select(".domain").remove());
+  svg.append("g").attr("class", "axis").attr("transform", `translate(${M.left},0)`)
+    .call(d3.axisLeft(y).tickValues(yTicks).tickFormat(d => d >= 1000 ? `${d / 1000} s` : `${d} ms`).tickSize(4)).call(g => g.select(".domain").remove());
+  svg.append("text").attr("class", "axis-title").attr("x", width - M.right).attr("y", height - 6).attr("text-anchor", "end").text(spec.x.label);
+  svg.append("text").attr("class", "axis-title").attr("transform", `translate(${13},${M.top + PLOT_H / 2}) rotate(-90)`).attr("text-anchor", "middle").text(`${metricName(state.metric)} latency (ms, log scale)`);
+
+  // series (lines are clipped to the plot area; markers only for points inside it)
+  svg.append("clipPath").attr("id", "plot-area").append("rect").attr("x", M.left - 1).attr("y", M.top - 8).attr("width", width - M.left - M.right + 2).attr("height", PLOT_H + 16);
+  const line = d3.line().x(d => x(d.recall)).y(d => y(d[state.metric]));
+  const g = svg.append("g").attr("class", "series").attr("clip-path", "url(#plot-area)");
+  data.filter(s => s.points.length).forEach(s => {
+    const sg = g.append("g").attr("data-series", s.name);
+    sg.append("path").attr("stroke", s.color).attr("d", line(s.points));
+    sg.selectAll("circle").data(s.points.filter(inView)).join("circle").attr("fill", s.color).attr("r", 4.5)
+      .attr("cx", d => x(d.recall)).attr("cy", d => y(d[state.metric])).attr("tabindex", 0).attr("role", "img")
+      .attr("aria-label", d => `${d.system}, ${d.knob} ${d.knob_value}: recall ${fmtRecall(d.recall)}, ${metricName(state.metric)} ${fmtMs(d[state.metric])}`)
+      .on("focus", function (e, d) { const b = this.getBoundingClientRect(); showTip({ clientX: b.left + 5, clientY: b.top }, d); })
+      .on("blur", hideTip);
+  });
+
+  // series labels: the first spot near the end of each line that touches nothing drawn (right, above, below, ...),
+  // walking back along the line when the end is crowded; dropped if nothing fits (the legend still carries identity)
+  const overlaps = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+  const inside = (b, p) => p[0] >= b.x0 && p[0] <= b.x1 && p[1] >= b.y0 && p[1] <= b.y1;
+  const occupied = spec.refRecall ? [{ x0: x(spec.refRecall) - 80, x1: x(spec.refRecall), y0: M.top, y1: M.top + 18 }] : [];
+  const ink = [];   // every marker plus the lines sampled every 4px
+  data.filter(s => s.points.length).forEach(s => {
+    const pts = s.points.map(p => [x(p.recall), y(p[state.metric])]);
+    pts.forEach(p => ink.push(p));
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const [ax, ay] = pts[i], [bx, by] = pts[i + 1], n = Math.max(2, Math.ceil(Math.hypot(bx - ax, by - ay) / 4));
+      for (let k = 1; k < n; k++) ink.push([ax + (bx - ax) * k / n, ay + (by - ay) * k / n]);
+    }
+  });
+  const probe = svg.append("text").attr("class", "end-label").attr("visibility", "hidden");
+  const PAD = 8, LH = 14;
+  const atEnd = spec.labelAt !== "start";
+  const DX = PAD + 2, DY = LH / 2 + PAD + 2;   // so the label's own marker sits just outside its padded box
+  const offsets = atEnd
+    ? [[DX, 0, "start"], [DX, -DY, "start"], [0, -DY, "middle"], [DX, DY, "start"], [0, DY, "middle"], [-DX, -DY, "end"], [-DX, DY, "end"], [-DX, 0, "end"]]
+    : [[-DX, 0, "end"], [-DX, -DY, "end"], [0, -DY, "middle"], [-DX, DY, "end"], [0, DY, "middle"], [DX, -DY, "start"], [DX, DY, "start"], [DX, 0, "start"]];
+  data.filter(s => s.points.length).forEach(s => {
+    const w = probe.text(s.name).node().getComputedTextLength();
+    const pts = s.points.filter(inView).map(p => [x(p.recall), y(p[state.metric])]);
+    let placed = null;
+    const order = atEnd ? d3.range(pts.length - 1, -1, -1) : d3.range(pts.length);
+    for (const i of order) {
+      if (placed) break;
+      for (const [dx, dy, anchor] of offsets) {
+        const cx = pts[i][0] + dx, cy = pts[i][1] + dy;
+        const x0 = anchor === "start" ? cx : anchor === "end" ? cx - w : cx - w / 2;
+        const box = { x0: x0 - PAD, x1: x0 + w + PAD, y0: cy - LH / 2 - PAD, y1: cy + LH / 2 + PAD };
+        if (box.x0 < M.left || box.x1 > width - 2 || box.y0 < M.top || box.y1 > M.top + PLOT_H) continue;
+        if (occupied.some(o => overlaps(box, o)) || ink.some(p => inside(box, p))) continue;
+        placed = { x: cx, y: cy, anchor }; occupied.push(box); break;
+      }
+    }
+    if (placed) svg.append("text").attr("class", "end-label").attr("x", placed.x).attr("y", placed.y)
+      .attr("text-anchor", placed.anchor).attr("dominant-baseline", "central").text(s.name);
+  });
+  probe.remove();
+
+  // hover: nearest point anywhere in the plot area
+  const pts = data.flatMap(s => s.points.filter(inView));
+  if (pts.length) {
+    const delaunay = d3.Delaunay.from(pts, d => x(d.recall), d => y(d[state.metric]));
+    let active = null;
+    svg.append("rect").attr("class", "hit").attr("x", M.left).attr("y", M.top).attr("width", width - M.left - M.right).attr("height", PLOT_H)
+      .on("pointermove", function (event) {
+        const [mx, my] = d3.pointer(event, this);
+        const i = delaunay.find(mx, my);
+        const d = pts[i];
+        const dist = Math.hypot(x(d.recall) - mx, y(d[state.metric]) - my);
+        if (dist > 40) { hideTip(); setActive(null); return; }
+        if (d !== active) { setActive(d); showTip(event, d); } else moveTip(event);
+      })
+      .on("pointerleave", () => { hideTip(); setActive(null); });
+    function setActive(d) {
+      active = d;
+      g.selectAll("circle").attr("r", c => c === d ? 6.5 : 4.5);
+    }
+  }
+}
+
+d3.csv(spec.csv, d3.autoType).then(data => {
+  rows = data.filter(r => r.filter !== "none");
+
+  // axes fitted to the whole CSV (every view shares them): whole decades of latency, and a recall floor no higher
+  // than the post's, so a slower or faster machine's points stay on the chart
+  const lat = rows.flatMap(r => [r.p50_ms, r.p99_ms]).filter(v => v > 0);
+  if (lat.length) spec.y.domain = [Math.pow(10, Math.floor(Math.log10(d3.min(lat)))), Math.pow(10, Math.ceil(Math.log10(d3.max(lat))))];
+  const rec = rows.map(r => r.recall).filter(v => v > 0);
+  if (rec.length) spec.x.domain[0] = Math.min(spec.x.domain[0], Math.max(0, Math.floor(d3.min(rec) * 20) / 20));
+  // the subtitle from the data: dataset size, warm-up and measured queries of the cold stream
+  const cold = rows.filter(r => r.pass === "cold"), skip = rows.filter(r => r.pass === spec.view.pass);
+  if (cold.length && skip.length) {
+    const total = d3.max(cold, r => r.queries), measured = d3.max(skip, r => r.queries), n = d3.max(rows, r => r.dataset_rows);
+    spec.subtitle = `${d3.format(".3~s")(n).replace("G", "B")} Cohere vectors · k = 10 · ${total - measured} queries of warmup → ${measured} queries measured`;
+    setSubtitle();
+  }
+  // the DuckIR variant with results, when the chosen one has none
+  (function pickVariant() {
+    const have = v => rows.some(r => r.source === DUCKIR_SOURCES[v]);
+    if (!have(duckirVariant)) { const alt = Object.keys(DUCKIR_SOURCES).find(have); if (alt) spec.series.find(s => s.name === "DuckIR").source = DUCKIR_SOURCES[alt]; }
+  })();
+  render();
+  new ResizeObserver(() => requestAnimationFrame(render)).observe(chart.node());
+}).catch(err => { document.getElementById("note").textContent = `Could not load ${spec.csv}: ${err}`; });
+
+// ---------------------------------------------------------------- report height to the embedding page
+(function reportHeight() {
+  const post = () => { if (window.parent !== window) window.parent.postMessage({ type: "plot-height", height: document.documentElement.scrollHeight }, location.origin); };
+  new ResizeObserver(post).observe(document.body);
+  window.addEventListener("load", post);
+})();
+</script>
+</body>
+</html>

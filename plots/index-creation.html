@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, indexifembedded">
+<title>Vector index creation time</title>
+<style>
+  :root {
+    --primary: rgb(30, 30, 30);
+    --secondary: rgb(108, 108, 108);
+    --tertiary: rgb(214, 214, 214);
+    --border: rgb(238, 238, 238);
+    --surface: rgb(255, 255, 255);
+    --tooltip-bg: rgb(255, 255, 255);
+    --ghost: rgba(120, 120, 120, 0.16);
+  }
+  :root.dark {
+    --primary: rgb(218, 218, 219);
+    --secondary: rgb(155, 156, 157);
+    --tertiary: rgb(65, 66, 68);
+    --border: rgb(51, 51, 51);
+    --surface: rgb(29, 30, 32);
+    --tooltip-bg: rgb(46, 46, 51);
+    --ghost: rgba(200, 200, 200, 0.14);
+  }
+  html, body { margin: 0; padding: 0; background: transparent; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell,
+      'Open Sans', 'Helvetica Neue', sans-serif;
+    color: var(--primary);
+    -webkit-font-smoothing: antialiased;
+  }
+  .plot { position: relative; padding: 4px 2px 2px; }
+  .plot-title { font-size: 15px; font-weight: 600; margin: 0; line-height: 1.3; }
+  .plot-subtitle { font-size: 13px; color: var(--secondary); margin: 2px 0 10px; line-height: 1.3; }
+  .plot-subtitle strong { font-weight: 600; }
+  .plot-title em { font-weight: 400; font-style: italic; color: var(--secondary); }   /* how to read the chart */
+  svg { display: block; width: 100%; overflow: visible; }
+  svg text { font-family: inherit; }
+  .row-label { font-size: 14px; fill: var(--primary); }
+  .value { font-size: 14px; font-weight: 600; fill: var(--primary); font-variant-numeric: tabular-nums; }
+  .ratio { font-size: 12px; fill: var(--secondary); font-variant-numeric: tabular-nums; }
+  .note { font-size: 12.5px; fill: var(--secondary); font-style: italic; }
+  .sub { font-size: 12px; fill: var(--secondary); opacity: .75; }
+  .baseline { stroke: var(--tertiary); stroke-width: 1; }
+  .bar { transition: opacity .12s ease; }
+  .bar, .row text { pointer-events: none; }   /* every pointer event lands on the row's hit area */
+  .hit { fill: transparent; cursor: default; outline: none; }
+  .hit:focus-visible + .bar, .hit:hover + .bar { opacity: .82; }
+  .tooltip {
+    position: absolute; top: 0; left: 0; pointer-events: none; opacity: 0; transition: opacity .1s ease;
+    background: var(--tooltip-bg); color: var(--primary); border: 1px solid var(--border);
+    border-radius: 6px; padding: 7px 10px; font-size: 13px; line-height: 1.35; white-space: nowrap;
+    box-shadow: 0 2px 10px rgba(0,0,0,.12); z-index: 2;
+  }
+  .tooltip .t-name { color: var(--secondary); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .tooltip .t-swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  .tooltip .t-value { font-weight: 600; font-size: 15px; font-variant-numeric: tabular-nums; }
+  .tooltip .t-sub { color: var(--secondary); font-size: 12px; }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="plot" id="plot">
+  <p class="plot-title" id="title"></p>
+  <p class="plot-subtitle" id="subtitle"></p>
+  <div id="chart"></div>
+  <div class="tooltip" id="tooltip" role="status" aria-live="polite"></div>
+  <div class="visually-hidden"><table id="table"></table></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script>
+// ---------------------------------------------------------------- data
+const spec = {
+  title: "Vector index creation time",
+  hint: "lower is better",
+  subtitle: "Cohere vectors (1024 dims)",
+  unit: "min",
+  baseline: "DuckIR",           // ratios are computed against this row
+  duckir: "u4",                 // which DuckIR index the plot shows: "u4" (SAQ, 4-bit) or "u8"; ?duckir=u8 overrides for a preview
+  csv: "../results/index-creation.csv",   // written by scripts/summarize.py: build_s and index_gb per system (source)
+  duckirVariants: {   // the post's plots name DuckIR's u8 runs `duckir` and its u4 runs `duckir_u4`
+    u8: { source: "duckir",    sub: "IVF per DuckDB row group · u8 codes · no rerank" },
+    u4: { source: "duckir_u4", sub: "IVF per DuckDB row group · 4-bit SAQ-PDX codes · no rerank" },
+  },
+  rows: [
+    { name: "DuckIR",          value: null, color: "#ffd865", sub: null },   // filled from duckirVariants[duckir] below
+    { name: "LanceDB",         source: "lancedb",         value: null, color: "#f37650", sub: "IVF_RQ · 5-bit RaBitQ · √N partitions · rerank k × 5" },
+    { name: "pgvector",        source: "pgvector",        value: null, color: "#14b8a6", sub: "IVFFlat · 1-bit sign codes · √N lists · rerank 200" },
+    { name: "pg_vectorsearch", source: "pg_vectorsearch", value: null, color: "#4b8bf5", sub: "prism (IVF + routing tree) · 1-bit RaBitQ · N / 256 lists · default rerank" },   // STORAGE PLAIN table
+    { name: "DuckDB-VSS",      value: null, note: "Did not run · needs ~1 TB of RAM", sub: "HNSW · in memory only" },
+  ],
+};
+
+(function pickDuckir() {
+  const v = new URLSearchParams(location.search).get("duckir");
+  Object.assign(spec.rows.find(r => r.name === "DuckIR"), spec.duckirVariants[v in spec.duckirVariants ? v : spec.duckir]);
+})();
+// ---------------------------------------------------------------- theme (follows PaperMod's toggle)
+(function syncTheme() {
+  const forced = new URLSearchParams(location.search).get("theme");
+  const mq = window.matchMedia("(prefers-color-scheme: dark)");
+  function apply() {
+    let pref = forced;
+    if (!pref) { try { pref = localStorage.getItem("pref-theme"); } catch (e) { pref = null; } }
+    const dark = pref === "dark" || (pref !== "light" && mq.matches);
+    document.documentElement.classList.toggle("dark", dark);
+    if (forced) document.body.style.background = "var(--surface)";
+  }
+  apply();
+  window.addEventListener("storage", e => { if (e.key === "pref-theme") apply(); });
+  mq.addEventListener("change", apply);
+})();
+
+// ---------------------------------------------------------------- render
+const BAR = 22, SUB_GAP = 11, SUB_LH = 15, ROW_PAD = 6, ROW_BOTTOM = 13, RADIUS = 4, PAD_TOP = 6, PAD_BOTTOM = 4, VALUE_GAP = 10, LABEL_GAP = 14;
+const fmt = v => (Number.isInteger(v) ? String(v) : v.toFixed(1));   // tooltip and table: one decimal
+const fmtLabel = v => String(Math.round(v));                             // bar labels: whole minutes
+const base = spec.rows.find(r => r.name === spec.baseline);
+
+function setTitle() {   // the title, then how to read the chart in italics
+  const el = document.getElementById("title"); el.textContent = spec.title;
+  if (spec.hint) { el.appendChild(document.createTextNode(" · ")); el.appendChild(Object.assign(document.createElement("em"), { textContent: spec.hint })); }
+}
+setTitle();
+(function setSubtitle() {   // the "... is better" hint is bold
+  const el = document.getElementById("subtitle"); el.textContent = "";
+  spec.subtitle.split(" · ").forEach((part, i) => {
+    if (i) el.appendChild(document.createTextNode(" · "));
+    el.appendChild(/is better$/.test(part) ? Object.assign(document.createElement("strong"), { textContent: part }) : document.createTextNode(part));
+  });
+})();
+
+// accessible twin
+function buildTable() {
+  const t = document.getElementById("table");
+  const cap = t.createCaption(); cap.textContent = spec.title + ". " + spec.subtitle;
+  const hr = t.createTHead().insertRow();
+  ["System", "Index", "Time (" + spec.unit + ")"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.appendChild(th); });
+  const tb = t.createTBody();
+  spec.rows.forEach(r => { const tr = tb.insertRow(); tr.insertCell().textContent = r.name; tr.insertCell().textContent = r.sub || ""; tr.insertCell().textContent = r.value == null ? r.note : fmt(r.value); });
+}
+
+
+const chart = d3.select("#chart");
+const tooltip = d3.select("#tooltip");
+const plotEl = document.getElementById("plot");
+
+function barPath(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  return `M${x},${y}h${w - r}a${r},${r} 0 0 1 ${r},${r}v${h - 2 * r}a${r},${r} 0 0 1 ${-r},${r}h${-(w - r)}z`;
+}
+
+function showTip(event, d) {
+  tooltip.selectAll("*").remove();
+  const name = tooltip.append("div").attr("class", "t-name");
+  if (d.color) name.append("span").attr("class", "t-swatch").style("background", d.color);
+  name.append("span").text(d.name);
+  if (d.sub) tooltip.append("div").attr("class", "t-sub").text(d.sub);
+  if (d.value == null) {
+    tooltip.append("div").attr("class", "t-value").text("Did not run");
+    tooltip.append("div").attr("class", "t-sub").text(d.note.replace(/^Did not run · /, ""));
+  } else {
+    tooltip.append("div").attr("class", "t-value").text(`${fmt(d.value)} ${spec.unit}`);
+    if (base && d !== base) tooltip.append("div").attr("class", "t-sub").text(`${(d.value / base.value).toFixed(1)}× slower than ${base.name}`);
+  }
+  tooltip.style("opacity", 1);
+  moveTip(event);
+}
+function moveTip(event) {
+  const r = plotEl.getBoundingClientRect();
+  const tw = tooltip.node().offsetWidth, th = tooltip.node().offsetHeight;
+  let x = event.clientX - r.left + 14, y = event.clientY - r.top - th - 10;
+  if (x + tw > r.width) x = event.clientX - r.left - tw - 14;
+  if (y < 0) y = event.clientY - r.top + 16;
+  tooltip.style("left", x + "px").style("top", y + "px");
+}
+function hideTip() { tooltip.style("opacity", 0); }
+
+function render() {
+  const width = chart.node().clientWidth;
+  if (!width) return;
+  chart.selectAll("*").remove();
+  const svg = chart.append("svg").attr("width", width).attr("role", "img").attr("aria-label", spec.title);
+
+  // measure the label column
+  const probe = svg.append("g").attr("visibility", "hidden");
+  const labelW = d3.max(spec.rows, r => probe.append("text").attr("class", "row-label").text(r.name).node().getComputedTextLength());
+  const valueW = d3.max(spec.rows.filter(r => r.value != null), r => {
+    const t = probe.append("text").attr("class", "value").text(`${fmtLabel(r.value)} ${spec.unit}`).node().getComputedTextLength();
+    return t;
+  });
+  probe.remove();
+
+  const x0 = Math.ceil(labelW) + LABEL_GAP;
+  const xMax = width - VALUE_GAP - Math.ceil(valueW) - 8;
+  const x = d3.scaleLinear().domain([0, d3.max(spec.rows, r => r.value ?? 0)]).range([x0, Math.max(x0 + 40, xMax)]);
+
+  // wrap each sub-label at its " · " separators to the room under the bar, then stack the rows
+  const subProbe = svg.append("text").attr("class", "sub").attr("visibility", "hidden");
+  const fits = t => subProbe.text(t).node().getComputedTextLength() <= width - x0 - 2;
+  const subLines = spec.rows.map(r => {
+    if (!r.sub) return [];
+    const lines = [];
+    r.sub.split(" · ").forEach(part => {
+      const last = lines[lines.length - 1];
+      if (last !== undefined && fits(last + " · " + part)) lines[lines.length - 1] = last + " · " + part; else lines.push(part);
+    });
+    return lines;
+  });
+  subProbe.remove();
+  const rowH = i => ROW_PAD + BAR + (subLines[i].length ? SUB_GAP - 7 + subLines[i].length * SUB_LH : 0) + ROW_BOTTOM;   // SUB_GAP is to the first line's centre
+  const rowTop = i => PAD_TOP + d3.sum(d3.range(i), rowH);
+  const y = i => rowTop(i) + ROW_PAD;   // bar top; the sub-label sits under the bar
+  const height = PAD_TOP + d3.sum(spec.rows.map((r, i) => rowH(i))) + PAD_BOTTOM;
+  svg.attr("height", height);
+
+  const defs = svg.append("defs");
+  const grad = defs.append("linearGradient").attr("id", "ghost").attr("x1", 0).attr("x2", 1);
+  grad.append("stop").attr("offset", 0).style("stop-color", "var(--ghost)");
+  grad.append("stop").attr("offset", 1).style("stop-color", "var(--ghost)").style("stop-opacity", 0);
+
+  const rows = svg.selectAll("g.row").data(spec.rows).join("g").attr("class", "row");
+
+  rows.append("text").attr("class", "row-label").attr("x", x0 - LABEL_GAP).attr("y", (d, i) => y(i) + BAR / 2)
+    .attr("text-anchor", "end").attr("dominant-baseline", "central").text(d => d.name);
+
+  // hit targets first (below the marks in paint order), bars drawn after so :hover + .bar works
+  rows.each(function (d, i) {
+    const g = d3.select(this);
+    const hit = g.append("rect").attr("class", "hit").attr("x", x0).attr("y", rowTop(i))
+      .attr("width", width - x0).attr("height", rowH(i)).attr("tabindex", 0).attr("role", "img")
+      .attr("aria-label", d.value == null ? `${d.name}: ${d.note}` : `${d.name}: ${fmt(d.value)} ${spec.unit}`);
+    hit.on("pointerenter", e => showTip(e, d)).on("pointermove", moveTip).on("pointerleave", hideTip)
+       .on("focus", e => { const b = this.getBoundingClientRect(); showTip({ clientX: b.left + x0 + 40, clientY: b.top + BAR }, d); })
+       .on("blur", hideTip);
+
+    if (d.value == null) {
+      g.append("rect").attr("class", "bar").attr("x", x0).attr("y", y(i)).attr("width", width - x0).attr("height", BAR)
+        .attr("rx", RADIUS).attr("fill", "url(#ghost)");
+      g.append("text").attr("class", "note").attr("x", x0 + 10).attr("y", y(i) + BAR / 2)
+        .attr("dominant-baseline", "central").text(d.note);
+    } else {
+      g.append("path").attr("class", "bar").attr("fill", d.color).attr("d", barPath(x0, y(i), x(d.value) - x0, BAR, RADIUS));
+      const label = g.append("text").attr("class", "value").attr("x", x(d.value) + VALUE_GAP).attr("y", y(i) + BAR / 2)
+        .attr("dominant-baseline", "central").text(`${fmtLabel(d.value)} ${spec.unit}`);
+    }
+    subLines[i].forEach((line, j) => g.append("text").attr("class", "sub").attr("x", x0 + 4).attr("y", y(i) + BAR + SUB_GAP + j * SUB_LH).attr("dominant-baseline", "central").text(line));
+  });
+
+  svg.append("line").attr("class", "baseline").attr("x1", x0 - 0.5).attr("x2", x0 - 0.5).attr("y1", PAD_TOP - 2).attr("y2", height - PAD_BOTTOM + 2);
+}
+
+d3.csv(spec.csv, d3.autoType).then(data => {
+  const rows = d3.max(data, r => r.rows);
+  if (rows) document.getElementById("subtitle").firstChild.textContent = `${d3.format(".3~s")(rows).replace("G", "B")} Cohere vectors (1024 dims)`;
+  const duck = spec.rows.find(r => r.name === "DuckIR");   // the chosen variant, or the one with results
+  if (!data.some(d => d.source === duck.source)) { const alt = Object.values(spec.duckirVariants).find(v => data.some(d => d.source === v.source)); if (alt) Object.assign(duck, alt); }
+  spec.rows.forEach(r => {
+    const hit = r.source && data.find(d => d.source === r.source);
+    if (hit) { r.value = hit.build_s / 60; if (hit.index_gb) r.sub = `${r.sub} · ${hit.index_gb} GB index`; } else if (r.source) r.note = "Did not run";
+  });
+  buildTable();
+  render();
+  new ResizeObserver(() => requestAnimationFrame(render)).observe(chart.node());
+}).catch(err => { document.getElementById("subtitle").textContent = `Could not load ${spec.csv}: ${err}`; });
+
+// ---------------------------------------------------------------- report height to the embedding page
+(function reportHeight() {
+  const post = () => { if (window.parent !== window) window.parent.postMessage({ type: "plot-height", height: document.documentElement.scrollHeight }, location.origin); };
+  new ResizeObserver(post).observe(document.body);
+  window.addEventListener("load", post);
+})();
+</script>
+</body>
+</html>

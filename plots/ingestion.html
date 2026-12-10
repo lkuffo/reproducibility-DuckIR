@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, indexifembedded">
+<title>Vector ingestion</title>
+<style>
+  :root {
+    --primary: rgb(30, 30, 30);
+    --secondary: rgb(108, 108, 108);
+    --tertiary: rgb(214, 214, 214);
+    --border: rgb(238, 238, 238);
+    --surface: rgb(255, 255, 255);
+    --control-bg: rgb(243, 243, 243);
+    --control-selected: rgb(255, 255, 255);
+    --tooltip-bg: rgb(255, 255, 255);
+    --grid: rgb(240, 240, 240);
+    --ref: rgb(200, 200, 200);
+  }
+  :root.dark {
+    --primary: rgb(218, 218, 219);
+    --secondary: rgb(155, 156, 157);
+    --tertiary: rgb(65, 66, 68);
+    --border: rgb(51, 51, 51);
+    --surface: rgb(29, 30, 32);
+    --control-bg: rgb(46, 46, 51);
+    --control-selected: rgb(72, 73, 80);
+    --tooltip-bg: rgb(46, 46, 51);
+    --grid: rgb(44, 45, 48);
+    --ref: rgb(80, 81, 84);
+  }
+  html, body { margin: 0; padding: 0; background: transparent; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell,
+      'Open Sans', 'Helvetica Neue', sans-serif;
+    color: var(--primary); -webkit-font-smoothing: antialiased;
+  }
+  .plot { position: relative; padding: 4px 2px 2px; }
+  .plot-title { font-size: 15px; font-weight: 600; margin: 0; line-height: 1.3; }
+  .plot-subtitle { font-size: 13px; color: var(--secondary); margin: 2px 0 12px; line-height: 1.3; }
+  .plot-subtitle strong { font-weight: 600; }
+  .plot-title em { font-weight: 400; font-style: italic; color: var(--secondary); }   /* how to read the chart */
+
+  .controls { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-bottom: 10px; }
+  .control { display: flex; flex-direction: column; gap: 4px; }
+  .control-label { font-size: 11.5px; color: var(--secondary); letter-spacing: .02em; text-transform: uppercase; }
+  .segmented { display: inline-flex; background: var(--control-bg); border-radius: 8px; padding: 3px; gap: 2px; }
+  .segmented button {
+    appearance: none; border: 0; background: transparent; color: var(--secondary); font: inherit; font-size: 13px;
+    padding: 4px 11px; border-radius: 6px; cursor: pointer; line-height: 1.3;
+    transition: background .12s ease, color .12s ease;
+  }
+  .segmented button:hover { color: var(--primary); }
+  .segmented button[aria-checked="true"] { background: var(--control-selected); color: var(--primary); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+  .segmented button:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; margin: 2px 0 4px; }
+  .legend-item { display: inline-flex; align-items: center; gap: 7px; color: var(--primary); }
+  .legend-key { width: 18px; height: 0; border-top: 2px solid; position: relative; display: inline-block; }
+  .legend-note { color: var(--secondary); font-size: 12px; }
+  .legend-key::after { content: ""; position: absolute; left: 5px; top: -5px; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .note { font-size: 12.5px; color: var(--secondary); font-style: italic; margin: 6px 0 0; line-height: 1.35; }
+
+  svg { display: block; width: 100%; overflow: visible; }
+  svg text { font-family: inherit; }
+  .grid line { stroke: var(--grid); stroke-width: 1; shape-rendering: crispEdges; }
+  .axis line, .axis path { stroke: var(--tertiary); stroke-width: 1; shape-rendering: crispEdges; }
+  .axis text { fill: var(--secondary); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+  .axis-title { fill: var(--secondary); font-size: 14px; font-weight: 600; }
+  .series path { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .series circle { stroke: var(--surface); stroke-width: 2; }
+  .end-label { font-size: 12.5px; fill: var(--primary); font-weight: 600; }
+  .end-label tspan.muted { fill: var(--secondary); font-weight: 400; }
+  .crosshair { stroke: var(--ref); stroke-width: 1; shape-rendering: crispEdges; pointer-events: none; }
+  .hit { fill: transparent; }
+  /* summary bars */
+  .row-label { font-size: 14px; fill: var(--primary); }
+  .value { font-size: 14px; font-weight: 600; fill: var(--primary); font-variant-numeric: tabular-nums; }
+  .ratio { font-size: 12px; fill: var(--secondary); font-variant-numeric: tabular-nums; }
+  .baseline { stroke: var(--tertiary); stroke-width: 1; }
+  .bar { transition: opacity .12s ease; }
+  .bar, .row text { pointer-events: none; }
+  .rowhit { fill: transparent; outline: none; }
+  .rowhit:focus-visible + .bar, .rowhit:hover + .bar { opacity: .82; }
+
+  .tooltip {
+    position: absolute; top: 0; left: 0; pointer-events: none; opacity: 0; transition: opacity .1s ease;
+    background: var(--tooltip-bg); color: var(--primary); border: 1px solid var(--border);
+    border-radius: 6px; padding: 7px 10px; font-size: 13px; line-height: 1.4; white-space: nowrap;
+    box-shadow: 0 2px 10px rgba(0,0,0,.12); z-index: 2;
+  }
+  .tooltip .t-head { color: var(--secondary); font-size: 12px; margin-bottom: 2px; }
+  .tooltip .t-row { display: flex; align-items: center; gap: 7px; font-variant-numeric: tabular-nums; }
+  .tooltip .t-swatch { width: 14px; height: 0; border-top: 2px solid; display: inline-block; }
+  .tooltip .t-val { font-weight: 600; }
+  .tooltip .t-sub { color: var(--secondary); font-size: 12px; }
+  .tooltip .t-name { color: var(--secondary); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .tooltip .t-value { font-weight: 600; font-size: 15px; font-variant-numeric: tabular-nums; }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="plot" id="plot">
+  <p class="plot-title" id="title"></p>
+  <p class="plot-subtitle" id="subtitle"></p>
+  <div class="controls" id="controls"></div>
+  <div class="legend" id="legend"></div>
+  <div id="chart"></div>
+  <p class="note" id="note"></p>
+  <div class="tooltip" id="tooltip" role="status" aria-live="polite"></div>
+  <div class="visually-hidden"><table id="table"></table></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script>
+// ---------------------------------------------------------------- spec
+const spec = {
+  title: "Incremental vector ingestion",
+  hint: "higher is better",
+  subtitle: "Batches of 10,000 rows",
+  summaryCsv: "../results/ingestion-summary.csv",
+  timelineCsv: "../results/ingestion-timeline.csv",
+  duckir: "u4",   // which DuckIR index the plot shows: "u4" (SAQ, 4-bit) or "u8"
+  view: { setting: "no_cap", experiment: "incremental_5050" },   // which runs to show (incremental = the 90/10 runs)
+  series: [
+    { name: "DuckIR",          source: null,         color: "#ffd865" },   // source set from spec.duckir below
+    { name: "LanceDB",         source: "lancedb",    color: "#f37650" },
+    { name: "pg_vectorsearch", source: "pg_vectorsearch", color: "#4b8bf5" },
+    { name: "pgvector",        source: "pgvector",   color: "#14b8a6" },
+  ],
+  controls: [{ key: "mode", label: "View", options: [["summary", "Summary"], ["workload", "Workload"]] }],
+  defaultView: { mode: "summary" },
+  windowS: 30,
+  notes: {
+    summary: "End to end: rows inserted divided by the total time, index maintenance included.",
+    workload: "Rows inserted so far, sampled every 30 seconds. The slope is the throughput; a flat stretch means the system was busy maintaining its index.",
+  },
+};
+
+// DuckIR quantization switch: spec.duckir picks the runs ("u8" = duckir, "u4" = duckir_u4); ?duckir=u8 overrides for a preview
+const DUCKIR_SOURCES = { u8: "duckir", u4: "duckir_u4" };
+const duckirVariant = (v => v in DUCKIR_SOURCES ? v : spec.duckir)(new URLSearchParams(location.search).get("duckir"));
+spec.series.find(s => s.name === "DuckIR").source = DUCKIR_SOURCES[duckirVariant];
+// ---------------------------------------------------------------- theme (follows PaperMod's toggle)
+(function syncTheme() {
+  const forced = new URLSearchParams(location.search).get("theme");
+  const mq = window.matchMedia("(prefers-color-scheme: dark)");
+  function apply() {
+    let pref = forced;
+    if (!pref) { try { pref = localStorage.getItem("pref-theme"); } catch (e) { pref = null; } }
+    document.documentElement.classList.toggle("dark", pref === "dark" || (pref !== "light" && mq.matches));
+    if (forced) document.body.style.background = "var(--surface)";
+  }
+  apply();
+  window.addEventListener("storage", e => { if (e.key === "pref-theme") apply(); });
+  mq.addEventListener("change", apply);
+})();
+
+// ---------------------------------------------------------------- state
+const params = new URLSearchParams(location.search);
+const state = { mode: ["summary", "workload"].includes(params.get("view")) ? params.get("view") : spec.defaultView.mode };
+let summary = [], timeline = [];
+
+function setTitle() {   // the title, then how to read the chart in italics
+  const el = document.getElementById("title"); el.textContent = spec.title;
+  if (spec.hint) { el.appendChild(document.createTextNode(" · ")); el.appendChild(Object.assign(document.createElement("em"), { textContent: spec.hint })); }
+}
+setTitle();
+function setSubtitle() {   // the "... is better" hint is bold
+  const el = document.getElementById("subtitle"); el.textContent = "";
+  spec.subtitle.split(" · ").forEach((part, i) => {
+    if (i) el.appendChild(document.createTextNode(" · "));
+    el.appendChild(/is better$/.test(part) ? Object.assign(document.createElement("strong"), { textContent: part }) : document.createTextNode(part));
+  });
+}
+setSubtitle();
+
+const controls = d3.select("#controls");
+spec.controls.forEach(c => {
+  const wrap = controls.append("div").attr("class", "control");
+  wrap.append("span").attr("class", "control-label").attr("id", `label-${c.key}`).text(c.label);
+  const group = wrap.append("div").attr("class", "segmented").attr("role", "radiogroup").attr("aria-labelledby", `label-${c.key}`);
+  c.options.forEach(([value, label]) => {
+    group.append("button").attr("type", "button").attr("role", "radio").attr("data-key", c.key).attr("data-value", value)
+      .text(label).on("click", () => { state[c.key] = value; render(); });
+  });
+});
+function syncControls() {
+  d3.selectAll(".segmented button").attr("aria-checked", function () { return String(state[this.dataset.key]) === this.dataset.value ? "true" : "false"; });
+}
+
+// ---------------------------------------------------------------- helpers
+const fmtK = v => v >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(v >= 1e4 ? 0 : 1)}K` : `${Math.round(v)}`;
+const fmtMin = s => s < 90 * 60 ? `${(s / 60).toFixed(1)} min` : `${Math.floor(s / 3600)} h ${String(Math.round((s % 3600) / 60)).padStart(2, "0")} min`;
+const fmtInt = d3.format(",");
+const seriesOf = name => spec.series.find(s => s.name === name);
+const tooltip = d3.select("#tooltip");
+const plotEl = document.getElementById("plot");
+const chart = d3.select("#chart");
+const inView = r => r.setting === spec.view.setting && r.experiment === spec.view.experiment;
+
+function moveTip(event) {
+  const r = plotEl.getBoundingClientRect();
+  const tw = tooltip.node().offsetWidth, th = tooltip.node().offsetHeight;
+  let x = event.clientX - r.left + 14, y = event.clientY - r.top - th - 12;
+  if (x + tw > r.width) x = event.clientX - r.left - tw - 14;
+  if (y < 0) y = event.clientY - r.top + 18;
+  tooltip.style("left", x + "px").style("top", y + "px");
+}
+function hideTip() { tooltip.style("opacity", 0); }
+
+function renderLegend(show) {
+  const legend = d3.select("#legend");
+  legend.selectAll("*").remove();
+  if (!show) return;
+  spec.series.forEach(s => {
+    const item = legend.append("span").attr("class", "legend-item");
+    item.append("span").attr("class", "legend-key").style("color", s.color).style("border-color", s.color);
+    item.append("span").text(s.name);
+  });
+}
+
+// ---------------------------------------------------------------- summary view: horizontal bars of rows/s
+function renderSummary(width) {
+  const ROW = 46, BAR = 22, RADIUS = 4, PAD_TOP = 6, PAD_BOTTOM = 6, VALUE_GAP = 10, LABEL_GAP = 14;
+  const rows = spec.series.map(s => ({ ...s, ...summary.find(r => inView(r) && r.source === s.source) })).filter(r => r.rows_per_s)
+    .sort((a, b) => b.rows_per_s - a.rows_per_s);
+  const best = rows[0];
+  const height = PAD_TOP + rows.length * ROW + PAD_BOTTOM;
+  const svg = chart.append("svg").attr("width", width).attr("height", height).attr("role", "img").attr("aria-label", spec.title + ", rows per second");
+
+  const probe = svg.append("g").attr("visibility", "hidden");
+  const labelW = d3.max(rows, r => probe.append("text").attr("class", "row-label").text(r.name).node().getComputedTextLength());
+  const valueW = d3.max(rows, r => probe.append("text").attr("class", "value").text(`${fmtK(r.rows_per_s)} rows/s`).node().getComputedTextLength()
+    + probe.append("text").attr("class", "ratio").text(`${fmtMin(r.total_s)}`).node().getComputedTextLength() + 8);
+  probe.remove();
+  const x0 = Math.ceil(labelW) + LABEL_GAP;
+  const x = d3.scaleLinear().domain([0, best.rows_per_s]).range([x0, Math.max(x0 + 40, width - VALUE_GAP - Math.ceil(valueW) - 8)]);
+  const y = i => PAD_TOP + i * ROW + (ROW - BAR) / 2;
+  const barPath = (bx, by, w, h, r) => { r = Math.min(r, w / 2, h / 2); return `M${bx},${by}h${w - r}a${r},${r} 0 0 1 ${r},${r}v${h - 2 * r}a${r},${r} 0 0 1 ${-r},${r}h${-(w - r)}z`; };
+
+  const g = svg.selectAll("g.row").data(rows).join("g").attr("class", "row");
+  g.append("text").attr("class", "row-label").attr("x", x0 - LABEL_GAP).attr("y", (d, i) => y(i) + BAR / 2).attr("text-anchor", "end").attr("dominant-baseline", "central").text(d => d.name);
+  g.each(function (d, i) {
+    const row = d3.select(this);
+    row.append("rect").attr("class", "rowhit").attr("x", x0).attr("y", y(i) - (ROW - BAR) / 2).attr("width", width - x0).attr("height", ROW).attr("tabindex", 0).attr("role", "img")
+      .attr("aria-label", `${d.name}: ${fmtInt(Math.round(d.rows_per_s))} rows per second, finished in ${fmtMin(d.total_s)}`)
+      .on("pointerenter", e => showBarTip(e, d)).on("pointermove", moveTip).on("pointerleave", hideTip)
+      .on("focus", () => { const b = this.getBoundingClientRect(); showBarTip({ clientX: b.left + x0 + 40, clientY: b.top + ROW / 2 }, d); }).on("blur", hideTip);
+    row.append("path").attr("class", "bar").attr("fill", d.color).attr("d", barPath(x0, y(i), x(d.rows_per_s) - x0, BAR, RADIUS));
+    const label = row.append("text").attr("class", "value").attr("x", x(d.rows_per_s) + VALUE_GAP).attr("y", y(i) + BAR / 2).attr("dominant-baseline", "central").text(`${fmtK(d.rows_per_s)} rows/s`);
+    label.append("tspan").attr("class", "ratio").attr("dx", 8).text(fmtMin(d.total_s));
+  });
+  svg.append("line").attr("class", "baseline").attr("x1", x0 - 0.5).attr("x2", x0 - 0.5).attr("y1", PAD_TOP - 2).attr("y2", height - PAD_BOTTOM + 2);
+
+  function showBarTip(event, d) {
+    tooltip.selectAll("*").remove();
+    const name = tooltip.append("div").attr("class", "t-name");
+    name.append("span").attr("class", "t-swatch").style("border-color", d.color); name.append("span").text(d.name);
+    tooltip.append("div").attr("class", "t-value").text(`${fmtInt(Math.round(d.rows_per_s))} rows/s`);
+    tooltip.append("div").attr("class", "t-sub").text(`${fmtInt(d.rows)} rows in ${fmtMin(d.total_s)}` + (d !== best ? ` · ${(best.rows_per_s / d.rows_per_s).toFixed(1)}× slower than ${best.name}` : ""));
+    tooltip.style("opacity", 1); moveTip(event);
+  }
+
+  // table twin
+  const t = document.getElementById("table"); t.innerHTML = "";
+  t.createCaption().textContent = spec.title + ", summary";
+  const hr = t.createTHead().insertRow();
+  ["System", "Rows inserted", "Total seconds", "Rows per second"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.appendChild(th); });
+  const tb = t.createTBody();
+  rows.forEach(r => { const tr = tb.insertRow(); [r.name, r.rows, r.total_s, Math.round(r.rows_per_s)].forEach(v => tr.insertCell().textContent = v); });
+}
+
+// ---------------------------------------------------------------- workload view: rows inserted so far, over time
+function renderWorkload(width) {
+  const LH = 15;
+  const data = spec.series.map(s => {
+    const wins = timeline.filter(r => inView(r) && r.source === s.source).sort((a, b) => a.t_end_s - b.t_end_s);
+    const sum = summary.find(r => inView(r) && r.source === s.source);
+    let cum = 0;
+    const points = [{ t: 0, cum: 0 }, ...wins.map(w => ({ t: w.t_end_s, cum: (cum += w.rows) }))];
+    return { ...s, points, total_s: sum ? sum.total_s : points[points.length - 1].t, rows: sum ? sum.rows : cum };
+  }).filter(s => s.points.length > 1);
+  const totalRows = d3.max(data, s => s.rows);
+  const maxS = d3.max(data, s => s.total_s);
+  const hours = maxS > 150 * 60;                                   // long runs: hours on the axis
+  const toX = sec => hours ? sec / 3600 : sec / 60;
+  const xMaxMin = hours ? Math.ceil(maxS / 3600) : Math.ceil(maxS / 60 / 5) * 5;
+
+  // finish labels live in a band above the plot, one row per overlap
+  const M = { top: 0, right: 22, bottom: 46, left: 72 };
+  const PLOT_H = 300;
+  const x = d3.scaleLinear().domain([0, xMaxMin]).range([M.left, width - M.right]);
+  const probe = d3.select("body").append("svg").attr("width", 0).attr("height", 0).append("text").attr("class", "end-label");
+  const labels = data.map(s => {
+    const text = `${s.name} (finished in ${fmtMin(s.total_s)})`;
+    const w = probe.text(text).node().getComputedTextLength() + 16;   // + colour dot
+    let x0 = x(toX(s.total_s)) - w / 2;
+    x0 = Math.max(M.left, Math.min(width - 2 - w, x0));
+    return { s, text, w, x0, x1: x0 + w, row: 0 };
+  }).sort((a, b) => a.x0 - b.x0);
+  probe.node().ownerSVGElement.remove();
+  labels.forEach((l, i) => { for (let r = 0; ; r++) { if (!labels.slice(0, i).some(o => o.row === r && o.x1 + 8 > l.x0 && l.x1 + 8 > o.x0)) { l.row = r; break; } } });
+  const nRows = 1 + d3.max(labels, l => l.row);
+  M.top = 6 + nRows * LH + 10;
+
+  const height = M.top + PLOT_H + M.bottom;
+  const svg = chart.append("svg").attr("width", width).attr("height", height).attr("role", "img").attr("aria-label", spec.title + ", rows inserted over time");
+  const y = d3.scaleLinear().domain([0, totalRows]).range([M.top + PLOT_H, M.top]);
+  const yTicks = [...y.ticks(5).filter(t => t < totalRows * 0.93), totalRows];
+
+  const grid = svg.append("g").attr("class", "grid");
+  grid.selectAll("line.y").data(yTicks).join("line").attr("x1", M.left).attr("x2", width - M.right).attr("y1", d => y(d)).attr("y2", d => y(d));
+  grid.selectAll("line.x").data(x.ticks(6)).join("line").attr("y1", M.top).attr("y2", M.top + PLOT_H).attr("x1", d => x(d)).attr("x2", d => x(d));
+  svg.append("g").attr("class", "axis").attr("transform", `translate(0,${M.top + PLOT_H})`)
+    .call(d3.axisBottom(x).ticks(6).tickFormat(d => hours ? `${d} h` : `${d} min`).tickSize(4)).call(g => g.select(".domain").remove());
+  svg.append("g").attr("class", "axis").attr("transform", `translate(${M.left},0)`)
+    .call(d3.axisLeft(y).tickValues(yTicks).tickFormat(d => fmtK(d)).tickSize(4)).call(g => g.select(".domain").remove());
+  svg.append("text").attr("class", "axis-title").attr("x", width - M.right).attr("y", height - 6).attr("text-anchor", "end").text("Time since the first insert");
+  svg.append("text").attr("class", "axis-title").attr("transform", `translate(${13},${M.top + PLOT_H / 2}) rotate(-90)`).attr("text-anchor", "middle").text("Rows inserted so far");
+
+  const line = d3.line().x(p => x(toX(p.t))).y(p => y(p.cum));
+  const g = svg.append("g").attr("class", "series");
+  data.forEach(s => {
+    const sg = g.append("g");
+    sg.append("path").attr("stroke", s.color).attr("d", line(s.points));
+    sg.append("circle").attr("fill", s.color).attr("r", 4.5).attr("cx", x(toX(s.total_s))).attr("cy", y(s.rows));
+  });
+
+  // finish labels in the band above, each over its own finish point
+  const band = svg.append("g").attr("class", "finish");
+  labels.forEach(l => {
+    const cy = 6 + (nRows - 1 - l.row) * LH + LH / 2;
+    band.append("circle").attr("cx", l.x0 + 5).attr("cy", cy).attr("r", 4).attr("fill", l.s.color);
+    const t = band.append("text").attr("class", "end-label").attr("x", l.x0 + 16).attr("y", cy).attr("dominant-baseline", "central");
+    t.append("tspan").text(l.s.name);
+    t.append("tspan").attr("class", "muted").text(` (finished in ${fmtMin(l.s.total_s)})`);
+  });
+
+  // hover: crosshair snapped to the nearest window, one tooltip with every series
+  const windows = Array.from(new Set(data.flatMap(s => s.points.map(p => p.t)))).sort((a, b) => a - b);
+  const cross = svg.append("line").attr("class", "crosshair").attr("y1", M.top).attr("y2", M.top + PLOT_H).attr("opacity", 0);
+  svg.append("rect").attr("class", "hit").attr("x", M.left).attr("y", M.top).attr("width", width - M.left - M.right).attr("height", PLOT_H)
+    .on("pointermove", function (event) {
+      const [mx] = d3.pointer(event, this);
+      const t = windows[d3.bisectCenter(windows, x.invert(mx) * (hours ? 3600 : 60))];
+      cross.attr("x1", x(toX(t))).attr("x2", x(toX(t))).attr("opacity", 1);
+      tooltip.selectAll("*").remove();
+      tooltip.append("div").attr("class", "t-head").text(`after ${fmtMin(t)}`);
+      data.forEach(s => {
+        const p = s.points.find(q => q.t === t) || (t > s.total_s ? { cum: s.rows, done: true } : null);
+        const row = tooltip.append("div").attr("class", "t-row");
+        row.append("span").attr("class", "t-swatch").style("border-color", s.color);
+        row.append("span").attr("class", "t-val").text(p ? `${fmtK(p.cum)} rows` : "–");
+        row.append("span").attr("class", "t-sub").text(s.name + (p && (p.done || p.cum >= s.rows) ? " · finished" : ""));
+      });
+      tooltip.style("opacity", 1); moveTip(event);
+    })
+    .on("pointerleave", () => { hideTip(); cross.attr("opacity", 0); });
+
+  // table twin
+  const tb = document.getElementById("table"); tb.innerHTML = "";
+  tb.createCaption().textContent = spec.title + ", rows inserted so far at the end of each 30-second window";
+  const hr = tb.createTHead().insertRow();
+  ["Seconds", ...data.map(s => s.name)].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.appendChild(th); });
+  const body = tb.createTBody();
+  windows.forEach(t => { const tr = body.insertRow(); tr.insertCell().textContent = t; data.forEach(s => { const p = s.points.find(q => q.t === t); tr.insertCell().textContent = p ? p.cum : ""; }); });
+}
+
+function render() {
+  syncControls();
+  const width = chart.node().clientWidth;
+  if (!width || !summary.length) return;
+  chart.selectAll("*").remove();
+  hideTip();
+  renderLegend(false);   // the finish band above the plot names every series with its colour
+  document.getElementById("note").textContent = spec.notes[state.mode] || "";
+  if (state.mode === "summary") renderSummary(width); else renderWorkload(width);
+}
+
+Promise.all([d3.csv(spec.summaryCsv, d3.autoType), d3.csv(spec.timelineCsv, d3.autoType)]).then(([s, t]) => {
+  const inserted = d3.max(s.filter(inView), r => r.rows);
+  if (inserted) { const n = d3.format(".3~s")(inserted).replace("G", "B"); spec.subtitle = `${n} vectors inserted into an index built on ${n} vectors · ${spec.subtitle}`; setSubtitle(); }
+  (function pickVariant() {   // the DuckIR variant with results, when the chosen one has none
+    const have = v => s.some(r => r.source === DUCKIR_SOURCES[v]);
+    if (!have(duckirVariant)) { const alt = Object.keys(DUCKIR_SOURCES).find(have); if (alt) spec.series.find(x => x.name === "DuckIR").source = DUCKIR_SOURCES[alt]; }
+  })();
+  summary = s; timeline = t;
+  render();
+  new ResizeObserver(() => requestAnimationFrame(render)).observe(chart.node());
+}).catch(err => { document.getElementById("note").textContent = `Could not load the data: ${err}`; });
+
+// ---------------------------------------------------------------- report height to the embedding page
+(function reportHeight() {
+  const post = () => { if (window.parent !== window) window.parent.postMessage({ type: "plot-height", height: document.documentElement.scrollHeight }, location.origin); };
+  new ResizeObserver(post).observe(document.body);
+  window.addEventListener("load", post);
+})();
+</script>
+</body>
+</html>
