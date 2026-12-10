@@ -4,7 +4,7 @@ Code to reproduce the benchmarks of the blog post [DuckIR: A Happy Marriage for 
 
 ## Summary
 
-- **Data**: 113,520,750 MS MARCO v2.1 passages embedded with Cohere embed-english-v3 (1024 dimensions, cosine), and the first 1,000 of its test queries. Available at [Hugging Face](https://huggingface.co/datasets/Cohere/msmarco-v2.1-embed-english-v3): 246 GB of parquet files.
+- **Data**: 113,520,750 MS MARCO v2.1 passages embedded with Cohere embed-english-v3 (1024 dimensions, cosine), and the first 1,000 of its test queries. Available at [Hugging Face](https://huggingface.co/datasets/Cohere/msmarco-v2.1-embed-english-v3).
 - **Systems**:
    - [DuckIR](https://github.com/cwida/DuckIR) (DuckDB 2.0.1)
    - [pg_vectorsearch](https://github.com/timescale/pg_vectorsearch) v0.2.0 (PostgreSQL 18.7)
